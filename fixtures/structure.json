@@ -1,0 +1,185 @@
+{
+  "clock": "2031-02-03T23:00:00Z",
+  "objects": {
+    "band": {
+      "calm": {
+        "coefficients": {
+          "N": 2,
+          "E": 3
+        }
+      },
+      "gust": {
+        "coefficients": {
+          "N": 4,
+          "E": 5
+        }
+      }
+    },
+    "weather": {
+      "W0": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "band": "calm"
+      }
+    },
+    "group": {
+      "main": {
+        "limit": [
+          12,
+          24
+        ]
+      },
+      "cable": {
+        "limit": [
+          10,
+          30
+        ]
+      },
+      "remote": {
+        "limit": [
+          15,
+          20
+        ]
+      }
+    },
+    "component": {
+      "joint": {
+        "version": "joint-v0",
+        "profile": "P",
+        "conservative": {
+          "main": [
+            4,
+            7
+          ],
+          "cable": [
+            4,
+            30
+          ]
+        }
+      }
+    },
+    "profile": {
+      "P": {
+        "points": {
+          "a": [
+            8,
+            12
+          ],
+          "b": [
+            10,
+            14
+          ]
+        }
+      }
+    },
+    "proof": {
+      "baseline": {
+        "state": "valid",
+        "components": {
+          "joint": "joint-v0"
+        },
+        "groups": [
+          "main",
+          "cable"
+        ]
+      }
+    },
+    "segment": {
+      "A": {
+        "group": "main"
+      },
+      "B": {
+        "group": "main"
+      },
+      "C": {
+        "group": "remote"
+      }
+    },
+    "bracket": {
+      "north": {
+        "segment": "A",
+        "aspect": "N",
+        "layer": "high",
+        "cable_percent": {
+          "main": 50,
+          "cable": 50
+        },
+        "config": "config-seed-a"
+      },
+      "east": {
+        "segment": "B",
+        "aspect": "E",
+        "layer": "low",
+        "cable_percent": {
+          "main": 50,
+          "cable": 50
+        },
+        "config": "config-seed-b"
+      }
+    },
+    "device": {
+      "seed-a": {
+        "bracket": "north",
+        "aspect": "N",
+        "segment": "A",
+        "group": "main",
+        "operator": "operator-a",
+        "area": 2,
+        "weight": 4,
+        "shares": {
+          "main": 2,
+          "cable": 2
+        },
+        "state": "accepted",
+        "config": "config-seed-a",
+        "fixed_at": "2031-02-03T23:00:00Z",
+        "stop_pending": false
+      },
+      "seed-b": {
+        "bracket": "east",
+        "aspect": "E",
+        "segment": "B",
+        "group": "main",
+        "operator": "operator-b",
+        "area": 2,
+        "weight": 4,
+        "shares": {
+          "main": 2,
+          "cable": 2
+        },
+        "state": "accepted",
+        "config": "config-seed-b",
+        "fixed_at": "2031-02-03T23:00:00Z",
+        "stop_pending": false
+      }
+    },
+    "config": {
+      "config-seed-a": {
+        "previous": null,
+        "bracket": "north",
+        "generation": "seed-a",
+        "state": "accepted",
+        "mounted": {
+          "seed-a": "accepted"
+        },
+        "at": "2031-02-03T23:00:00Z",
+        "evidence": [
+          "training-acceptance-seed-a"
+        ]
+      },
+      "config-seed-b": {
+        "previous": null,
+        "bracket": "east",
+        "generation": "seed-b",
+        "state": "accepted",
+        "mounted": {
+          "seed-b": "accepted"
+        },
+        "at": "2031-02-03T23:00:00Z",
+        "evidence": [
+          "training-acceptance-seed-b"
+        ]
+      }
+    }
+  }
+}
