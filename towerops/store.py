@@ -110,8 +110,8 @@ def execute(db, route, data, handler):
         # The fixture anchors a logical clock. Observed forward timestamps advance it.
         previous = db.execute('SELECT accepted FROM commands ORDER BY seq DESC LIMIT 1').fetchone()[0]
         now = max(data['at'], previous)
-        seq = db.execute('INSERT INTO commands(id,route,accepted,request) VALUES (?,?,?,?)',
-                         (data['id'], route, now, payload)).lastrowid
+        seq = db.execute('INSERT INTO commands(id,route,accepted,request,result) VALUES (?,?,?,?,?)',
+                         (data['id'], route, now, payload, 'null')).lastrowid
         store = Store(db, seq, now)
         if now != previous and route != 'crew weather':
             from .capacity import reconcile, weather_signature

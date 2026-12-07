@@ -393,6 +393,190 @@ class LedgerTests(unittest.TestCase):
         self.assertIn('ahead',self.object('job','survey')['evidence'])
         w.exit('exit','survey','scout')
 
+    def test_coordinated_evacuation_order_guard_and_clearance(self):
+        self.init('evacuation')
+        w = self.w
+        w.run('crew', 'permit', 'twin', plan='twin-survey', leader='lead',
+              crew=['jia', 'yi'], until=w.until)
+        job = self.object('job', 'twin')
+        self.assertEqual(job['crew'], ['jia', 'yi'])
+        w.enter('jia-up', 'twin', 'jia')
+        w.enter('yi-up', 'twin', 'yi')
+        w.run('crew', 'move', 'yi-to-v', 'yi', job='twin', revision=w.rev('job', 'twin'), person='yi',
+              position_revision=w.rev('position', position_key('twin', 'yi')), source='U', target='V')
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'U')
+        self.assertEqual(self.object('position', position_key('twin', 'yi'))['node'], 'V')
+        w.run('crew', 'permit', 'solo-permit', plan='solo-survey', leader='lead', crew=['scout'], until=w.until)
+        w.run('crew', 'enter', 'solo-up', 'scout', job='solo-permit', revision=w.rev('job', 'solo-permit'), person='scout')
+
+        def issue(order_id, reason='OK'):
+            return w.run('crew', 'evacuation', order_id, job='twin', revision=w.rev('job', 'twin'),
+                         reason=reason)
+
+        def evac_move(command_id, person, source, target, reason='OK'):
+            return w.run('crew', 'move', command_id, person, job='twin',
+                         revision=w.rev('job', 'twin'), person=person,
+                         position_revision=w.rev('position', position_key('twin', person)),
+                         source=source, target=target, evacuate=True, reason=reason)
+
+        def evac_exit(command_id, person, reason='OK'):
+            return w.run('crew', 'exit', command_id, person, job='twin',
+                         revision=w.rev('job', 'twin'), person=person,
+                         position_revision=w.rev('position', position_key('twin', person)),
+                         evidence='ground-' + command_id, reason=reason)
+
+        def replay_exit(command_id, person, position_revision):
+            return w.run('crew', 'exit', command_id, person, job='twin',
+                         revision=w.rev('job', 'twin'), person=person,
+                         position_revision=position_revision,
+                         evidence='ground-' + command_id)
+
+        # Higher-priority gust observation suspends the job while both are on the tower.
+        w.run('crew', 'weather', 'gust-wind', band='gust', priority=1,
+              **{'from': w.at, 'until': w.until})
+        self.assertEqual(self.object('job', 'twin')['state'], 'paused')
+        self.assertEqual(self.object('job', 'solo-permit')['state'], 'paused')
+
+        order = issue('order-1')
+        self.assertEqual(order['sequence'], [
+            {'person': 'jia', 'source': 'U', 'target': 'P', 'edge': 'evac-U-P'},
+            {'person': 'yi', 'source': 'V', 'target': 'ground', 'edge': 'evac-V-ground'},
+            {'person': 'jia', 'source': 'P', 'target': 'ground', 'edge': 'evac-P-ground'},
+        ])
+        self.assertEqual(self.object('job', 'twin')['evacuation'], 'order-1')
+        self.assertEqual(self.object('evacuation', 'order-1')['state'], 'active')
+
+        # Only a paused job with personnel on the tower can open a coordinated evacuation.
+        w.run('crew', 'evacuation', 'wrong-leader', actor='jia', job='twin',
+              revision=w.rev('job', 'twin'), reason='LEADER_REQUIRED')
+
+        first = evac_move('jia-to-p', 'jia', 'U', 'P')
+        self.assertEqual(first['order'], 'order-1')
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'P')
+        # Reopening the ledger and replaying the journal keeps the reported position.
+        with closing(connect(self.db)) as reopened:
+            replay(reopened)
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'P')
+
+        # P -> D is a legal single edge, but it deadlocks the two-person descent.
+        dead = evac_move('jia-to-d', 'jia', 'P', 'D', 'RESCUE_WAIT_ORDER')
+        self.assertIn('order-1', dead['evidence'])
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'P')
+        self.assertEqual(self.object('position', position_key('twin', 'yi'))['node'], 'V')
+        # Re-planning cannot authorize the dead end either. From (P, V) the
+        # planner may route either crew member first, but every returned sheet
+        # still reaches the ground; the P -> D report remains unorderable.
+        def full(sequence):
+            simulated = {'jia': 'P', 'yi': 'V'}
+            for step in sequence:
+                if step['source'] != simulated[step['person']]:
+                    return False
+                simulated[step['person']] = step['target']
+            return set(simulated.values()) == {'ground'}
+
+        replanned = issue('order-1b')
+        self.assertTrue(full(replanned['sequence']))
+        self.assertEqual(self.object('evacuation', 'order-1')['state'], 'superseded')
+        self.assertEqual(self.object('evacuation', 'order-1b')['state'], 'active')
+        self.assertEqual(evac_move('jia-to-d-again', 'jia', 'P', 'D', 'RESCUE_WAIT_ORDER')['reason'],
+                         'RESCUE_WAIT_ORDER')
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'P')
+
+        # The order witnesses a feasible sequence rather than dictating fixed steps:
+        # a re-checked alternative move is accepted with a fresh remainder.
+        to_q = evac_move('jia-to-q', 'jia', 'P', 'Q')
+        self.assertEqual(to_q['remaining'], [
+            {'person': 'jia', 'source': 'Q', 'target': 'ground', 'edge': 'evac-Q-ground'},
+            {'person': 'yi', 'source': 'V', 'target': 'ground', 'edge': 'evac-V-ground'},
+        ])
+        # With jia still on the tower at Q, yi's old instruction cannot be reported.
+        evac_exit('yi-early', 'yi', 'EVACUATION_AREA_OCCUPIED')
+
+        # A same-priority observation with a different band makes the weather undecidable:
+        # the previously planned next step is no longer acceptable even though positions match.
+        conflict = w.run('crew', 'weather', 'gust-conflict', band='calm', priority=1,
+                         **{'from': w.at, 'until': w.until})
+        self.assertEqual(self.status('crew')['occupancy']['capacity_reason'], 'WEATHER_CONFLICT')
+        stale = evac_exit('jia-waits', 'jia', 'RESCUE_WAIT_WEATHER')
+        self.assertIn('order-1b', stale['evidence'])
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'Q')
+        waiting = self.status('crew')
+        self.assertEqual(len(waiting['occupancy']['rescue']), 2)
+        occupied = {entry['job']: [p['node'] for p in entry['positions']]
+                    for entry in waiting['occupancy']['rescue']}
+        self.assertEqual(occupied, {'twin': ['Q', 'V'], 'solo-permit': ['S']})
+        issue('order-during-conflict', 'RESCUE_WAIT_WEATHER')
+
+        # Correcting the weather ledger resumes from actual positions, not from the stale sheet.
+        w.run('crew', 'weather', 'gust-corrected', band='gust', replaces='gust-conflict',
+              replaces_revision=conflict['seq'], **{'from': w.at, 'until': w.until})
+        self.assertEqual(self.status('crew')['occupancy']['capacity_reason'], 'OK')
+        self.assertEqual(evac_exit('jia-waits', 'jia', 'RESCUE_WAIT_WEATHER')['reason'],
+                         'RESCUE_WAIT_WEATHER')
+        resumed = issue('order-2')
+        self.assertEqual(resumed['sequence'], [
+            {'person': 'jia', 'source': 'Q', 'target': 'ground', 'edge': 'evac-Q-ground'},
+            {'person': 'yi', 'source': 'V', 'target': 'ground', 'edge': 'evac-V-ground'},
+        ])
+        jia_pos_revision = w.rev('position', position_key('twin', 'jia'))
+        jia_ground = evac_exit('jia-down', 'jia')
+        self.assertEqual(jia_ground['remaining'], [
+            {'person': 'yi', 'source': 'V', 'target': 'ground', 'edge': 'evac-V-ground'}])
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'ground')
+        # The rescue reservation stays while one crew member remains on the tower.
+        rescue = {entry['job']: entry for entry in self.status('crew')['occupancy']['rescue']}
+        self.assertIn('twin', rescue)
+        self.assertEqual([p['node'] for p in rescue['twin']['positions']], ['V'])
+        self.assertEqual(self.object('job', 'twin')['state'], 'paused')
+
+        # Identical re-submission of an accepted report returns the original receipt.
+        self.assertEqual(replay_exit('jia-down', 'jia', jia_pos_revision), jia_ground)
+
+        yi_ground = evac_exit('yi-down', 'yi')
+        self.assertEqual(yi_ground['remaining'], [])
+        self.assertEqual(self.object('evacuation', 'order-2')['state'], 'completed')
+        self.assertEqual(self.object('job', 'twin')['state'], 'closed')
+        final = self.status('crew')['occupancy']['rescue']
+        self.assertEqual([entry['job'] for entry in final], ['solo-permit'])
+
+        # Jobs without a coordinated evacuation keep using the single-person exit entry.
+        solo = w.run('crew', 'exit', 'solo-exit', 'scout', job='solo-permit',
+                     revision=w.rev('job', 'solo-permit'), person='scout',
+                     position_revision=w.rev('position', position_key('solo-permit', 'scout')),
+                     evidence='ground-solo')
+        self.assertTrue(solo['ok'])
+        self.assertNotIn('order', solo)
+        self.assertEqual(self.status('crew')['occupancy']['rescue'], [])
+
+    def test_evacuation_issuance_requires_a_complete_order(self):
+        self.init('evacuation')
+        w = self.w
+        w.run('crew', 'permit', 'twin', plan='twin-survey', leader='lead',
+              crew=['jia', 'yi'], until=w.until)
+        w.enter('jia-up', 'twin', 'jia')
+        w.enter('yi-up', 'twin', 'yi')
+        w.run('crew', 'move', 'yi-to-v', 'yi', job='twin', revision=w.rev('job', 'twin'), person='yi',
+              position_revision=w.rev('position', position_key('twin', 'yi')), source='U', target='V')
+        w.run('crew', 'permit', 'solo-permit', plan='solo-survey', leader='lead', crew=['scout'], until=w.until)
+        w.run('crew', 'enter', 'solo-up', 'scout', job='solo-permit',
+              revision=w.rev('job', 'solo-permit'), person='scout')
+        # The other job's worker moves onto Q and will not make room: Q is part of
+        # yi's required clearance, so no complete descent sequence can be signed.
+        w.run('crew', 'move', 'solo-to-q', 'scout', job='solo-permit',
+              revision=w.rev('job', 'solo-permit'), person='scout',
+              position_revision=w.rev('position', position_key('solo-permit', 'scout')),
+              source='S', target='Q', evacuate=True)
+        w.run('crew', 'weather', 'gust-wind', band='gust', priority=1,
+              **{'from': w.at, 'until': w.until})
+        refused = w.run('crew', 'evacuation', 'order-blocked', job='twin',
+                        revision=w.rev('job', 'twin'), reason='RESCUE_WAIT_ORDER')
+        self.assertIn('twin', refused['evidence'])
+        # A walkable prefix must never be registered as an evacuable order.
+        self.assertEqual(self.status('crew')['objects']['evacuation'], [])
+        self.assertNotIn('evacuation', self.object('job', 'twin'))
+        self.assertEqual(self.object('position', position_key('twin', 'jia'))['node'], 'U')
+        self.assertEqual(self.object('position', position_key('twin', 'yi'))['node'], 'V')
+
     def test_component_coverage_requires_all_inspections(self):
         data = json.loads((FIXTURES/'structure.json').read_text())
         data['objects']['component']['second'] = dict(version='second-v0',profile='P',conservative={'main':[4,7]})

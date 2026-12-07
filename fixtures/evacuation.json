@@ -1,0 +1,310 @@
+{
+  "clock": "2031-02-03T23:00:00Z",
+  "objects": {
+    "band": {
+      "calm": {
+        "coefficients": {
+          "N": 2,
+          "E": 3
+        }
+      },
+      "gust": {
+        "coefficients": {
+          "N": 4,
+          "E": 5
+        }
+      }
+    },
+    "weather": {
+      "W0": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "band": "calm"
+      }
+    },
+    "group": {
+      "main": {
+        "limit": [
+          12,
+          24
+        ]
+      }
+    },
+    "segment": {
+      "A": {
+        "group": "main"
+      }
+    },
+    "rescue": {
+      "shared": {
+        "capacity": 2
+      },
+      "other": {
+        "capacity": 1
+      }
+    },
+    "plan": {
+      "twin-survey": {
+        "layer": "V",
+        "process": "survey",
+        "role": "surveyor",
+        "rescue": "shared",
+        "segments": [
+          "A"
+        ],
+        "bands": [
+          "calm"
+        ],
+        "route": [
+          "ground",
+          "U",
+          "V"
+        ],
+        "impact": []
+      },
+      "solo-survey": {
+        "layer": "S",
+        "process": "survey",
+        "role": "surveyor",
+        "rescue": "other",
+        "segments": [
+          "A"
+        ],
+        "bands": [
+          "calm"
+        ],
+        "route": [
+          "ground",
+          "S"
+        ],
+        "impact": []
+      }
+    },
+    "node": {
+      "ground": {},
+      "U": {},
+      "V": {},
+      "P": {},
+      "Q": {},
+      "D": {},
+      "S": {}
+    },
+    "edge": {
+      "ground-U": {
+        "source": "ground",
+        "target": "U",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "U-V": {
+        "source": "U",
+        "target": "V",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "ground-S": {
+        "source": "ground",
+        "target": "S",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "evac-U-P": {
+        "source": "U",
+        "target": "P",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": []
+      },
+      "evac-P-ground": {
+        "source": "P",
+        "target": "ground",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": [
+          "V"
+        ]
+      },
+      "evac-P-Q": {
+        "source": "P",
+        "target": "Q",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": []
+      },
+      "evac-P-D": {
+        "source": "P",
+        "target": "D",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": []
+      },
+      "evac-Q-ground": {
+        "source": "Q",
+        "target": "ground",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": []
+      },
+      "evac-D-ground": {
+        "source": "D",
+        "target": "ground",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": [
+          "V"
+        ]
+      },
+      "evac-V-ground": {
+        "source": "V",
+        "target": "ground",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "hatch",
+        "capacity": 1,
+        "clear": [
+          "U",
+          "Q",
+          "D"
+        ]
+      },
+      "evac-S-ground": {
+        "source": "S",
+        "target": "ground",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "hatch",
+        "capacity": 1,
+        "clear": []
+      },
+      "evac-S-Q": {
+        "source": "S",
+        "target": "Q",
+        "roles": [
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "hatch",
+        "capacity": 1,
+        "clear": []
+      }
+    },
+    "qualification": {
+      "Q-jia-surveyor": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "jia",
+        "role": "surveyor",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-yi-surveyor": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "yi",
+        "role": "surveyor",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-scout-surveyor": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "scout",
+        "role": "surveyor",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-lead-leader": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "lead",
+        "role": "leader",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      }
+    }
+  }
+}

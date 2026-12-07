@@ -1,4 +1,6 @@
 """Individual movement, shared rescue reservations, and command handoff."""
+from collections import deque
+
 from .capacity import covers, exceed, groups, load, reconcile, weather as effective_weather
 from .store import Reject, decision, instant, integer
 
@@ -18,6 +20,101 @@ def positions(s, job):
 
 def retained(s, job, at):
     return bool(positions(s, job)) or (job['state'] in ('active','paused') and covers(job, at))
+
+
+def active_evacuation(s, job):
+    orders = [o for o in s.all('evacuation') if o['job'] == job['id'] and o['state'] == 'active']
+    return orders[-1] if orders else None
+
+
+def evacuation_edges(s, role, band):
+    return [e for e in s.all('edge') if e.get('evacuation', False)
+            and role in e['roles'] and band in e['bands']]
+
+
+def evacuation_plan(s, job, band, movers, locations=None, channels=None):
+    """Search a complete descent for every crew member still on the tower.
+
+    Personnel of other jobs participate only as stationary occupancy: the
+    planner never moves them and never assumes they will make room. Ordinary
+    work edges are not part of the evacuation graph.
+    """
+    current = {p['person']: p for p in positions(s, job)}
+    if locations is None:
+        locations = {person: pos['node'] for person, pos in current.items()}
+    if channels is None:
+        channels = {person: pos['channel'] for person, pos in current.items()}
+    tower = [p for p in s.all('position') if p['node'] != 'ground' and p['job'] != job['id']]
+    static_nodes = {p['node'] for p in tower}
+    static_channels = [p['channel'] for p in tower if p['channel']]
+    edges = evacuation_edges(s, job['role'], band)
+    start = tuple(locations[person] for person in movers)
+    goals = tuple('ground' for _ in movers)
+    queue = deque([(start, tuple(channels[person] for person in movers), ())])
+    seen = set()
+    while queue:
+        nodes, held, steps = queue.popleft()
+        if nodes == goals:
+            return list(steps)
+        key = (nodes, held)
+        if key in seen:
+            continue
+        seen.add(key)
+        node_at = dict(zip(movers, nodes))
+        for index, person in enumerate(movers):
+            source = node_at[person]
+            if source == 'ground':
+                continue
+            for e in edges:
+                if e['source'] != source:
+                    continue
+                target = e['target']
+                occupied = static_nodes | {n for j, n in enumerate(nodes) if j != index and n != 'ground'}
+                if target != 'ground' and target in occupied:
+                    continue
+                if any(n in occupied for n in e.get('clear', [])):
+                    continue
+                channel = e.get('channel')
+                if channel:
+                    others = static_channels.count(channel)
+                    others += sum(1 for j, ch in enumerate(held) if j != index and ch == channel)
+                    if others >= e['capacity']:
+                        continue
+                next_nodes = list(nodes)
+                next_nodes[index] = target
+                next_held = list(held)
+                next_held[index] = channel
+                queue.append((tuple(next_nodes), tuple(next_held),
+                              steps + ({'person': person, 'source': source, 'target': target,
+                                        'edge': e['id']},)))
+    return None
+
+
+def planned_after(s, job, band, order, locations, channels):
+    movers = sorted(p for p, node in locations.items() if node != 'ground')
+    if not movers:
+        return []
+    return evacuation_plan(s, job, band, movers, locations, channels)
+
+
+def current_weather(s, order=None):
+    try:
+        band, evidence = effective_weather(s, s.now)
+    except Reject as exc:
+        raise Reject('RESCUE_WAIT_WEATHER',
+                     [*([order['id']] if order else []), *exc.result['evidence']],
+                     **({'order': order['id']} if order else {})) from None
+    return band, evidence
+
+
+def order_weather_current(order, band, evidence):
+    return order['band'] == band['id'] and sorted(order['weather']) == sorted(evidence)
+
+
+def ensure_order_weather(order, band, evidence):
+    if not order_weather_current(order, band, evidence):
+        raise Reject('RESCUE_WAIT_WEATHER', [order['id'], *evidence], order=order['id'])
+    return [order['id'], *evidence]
 
 
 def edge_for(s, source, target, role, band, evacuation=False):
@@ -156,16 +253,13 @@ def move(s, c):
     if pos['node'] != c['source'] or pos['node'] == 'ground' or c['target'] == 'ground' or c['at'] < pos['at']:
         raise Reject('POSITION_MISMATCH', [pos['id']], object=pos)
     evacuation = c.get('evacuate', False)
+    order = active_evacuation(s, job)
     if not evacuation:
         active(job,s.now)
         if c['at'] < s.now:
             raise Reject('BACKDATED_AUTHORIZATION',[job['id']])
-    try:
-        band, evidence = effective_weather(s,s.now)
-    except Reject as exc:
-        if evacuation:
-            raise Reject('RESCUE_WAIT_WEATHER', exc.result['evidence'], object=pos) from None
-        raise
+    band, weather_ids = current_weather(s, order) if evacuation else effective_weather(s,s.now)
+    evidence = [*weather_ids]
     e = edge_for(s,c['source'],c['target'],job['role'],band['id'],evacuation)
     evidence.append(e['id'])
     channel = e.get('channel')
@@ -176,6 +270,8 @@ def move(s, c):
             raise Reject('EVACUATION_AREA_OCCUPIED', evidence + blocking, object=pos)
         if channel and sum(p['channel'] == channel for p in others) >= e['capacity']:
             raise Reject('EVACUATION_CHANNEL_FULL', evidence, object=pos)
+        if order:
+            ensure_order_weather(order, band, weather_ids)
     else:
         if c['target'] not in job['route'] or band['id'] not in job['bands']:
             raise Reject('WORK_ROUTE_MISMATCH', evidence + [job['id']])
@@ -184,7 +280,16 @@ def move(s, c):
         evidence += installation(s,job,s.now,completed=True)
     obj = s.put('position', pos['id'], dict(pos,node=c['target'], channel=channel, at=c['at'],
                                            mode='evacuation' if evacuation else 'work'))
-    return decision(evidence=evidence, object=obj)
+    remaining = None
+    if order:
+        locations = {p['person']: p['node'] for p in positions(s, job)}
+        held = {p['person']: p['channel'] for p in positions(s, job)}
+        remaining = planned_after(s, job, band['id'], order, locations, held)
+        if remaining is None:
+            raise Reject('RESCUE_WAIT_ORDER', [order['id'], e['id']], object=pos)
+        s.put('evacuation', order['id'], dict(order, remaining=remaining))
+    return decision(evidence=evidence, object=obj,
+                    **({'order': order['id'], 'remaining': remaining} if order else {}))
 
 
 def exit(s, c):
@@ -192,8 +297,9 @@ def exit(s, c):
     pos = s.expect('position',position_key(job['id'],c['person']),c['position_revision'])
     if pos['node'] == 'ground' or c['at'] < pos['at'] or not c['evidence']:
         raise Reject('GROUND_CONFIRMATION_INVALID', [pos['id']])
-    band, evidence = effective_weather(s,s.now)
-    evac = job['state'] != 'active' or not covers(job,s.now) or pos['mode'] == 'evacuation'
+    order = active_evacuation(s, job)
+    evac = bool(order) or job['state'] != 'active' or not covers(job,s.now) or pos['mode'] == 'evacuation'
+    band, evidence = current_weather(s, order) if evac else effective_weather(s,s.now)
     e = edge_for(s,pos['node'],'ground',job['role'],band['id'],evac)
     blockers = [p['id'] for p in s.all('position') if p['id'] != pos['id'] and p['node'] in e.get('clear',[])]
     if blockers:
@@ -202,9 +308,46 @@ def exit(s, c):
     if channel and sum(p['id'] != pos['id'] and p['channel'] == channel for p in s.all('position')) >= e['capacity']:
         raise Reject('EVACUATION_CHANNEL_FULL', [e['id']], object=pos)
     obj = s.put('position',pos['id'],dict(pos,node='ground',channel=None,at=c['at'],evidence=c['evidence']))
+    remaining = None
+    if order:
+        ensure_order_weather(order, band, evidence)
+        locations = {p['person']: p['node'] for p in positions(s, job)}
+        held = {p['person']: p['channel'] for p in positions(s, job)}
+        remaining = planned_after(s, job, band['id'], order, locations, held)
+        if remaining is None:
+            raise Reject('RESCUE_WAIT_ORDER', [order['id'], e['id']], object=pos)
+        state = 'completed' if not remaining else 'active'
+        s.put('evacuation', order['id'], dict(order, state=state, remaining=remaining))
     if not positions(s,job):
         s.put('job',job['id'],dict(job,state='closed'))
-    return decision(evidence=[e['id'], c['evidence'], *evidence], object=obj)
+    return decision(evidence=[e['id'], c['evidence'], *evidence], object=obj,
+                    **({'order': order['id'], 'remaining': remaining} if order else {}))
+
+
+def evacuation(s, c):
+    job = on_job(s, c)
+    if c['actor'] != job['leader']:
+        raise Reject('LEADER_REQUIRED', [job['leader']])
+    if job['state'] != 'paused':
+        raise Reject('JOB_NOT_PAUSED', [job['id']], state=job['state'])
+    if not positions(s, job):
+        raise Reject('NO_PERSON_ON_TOWER', [job['id']])
+    band, evidence = current_weather(s)
+    previous = active_evacuation(s, job)
+    if previous:
+        s.put('evacuation', previous['id'], dict(previous, state='superseded'))
+    locations = {p['person']: p['node'] for p in positions(s, job)}
+    held = {p['person']: p['channel'] for p in positions(s, job)}
+    movers = sorted(locations)
+    sequence = evacuation_plan(s, job, band['id'], movers, locations, held)
+    if sequence is None:
+        raise Reject('RESCUE_WAIT_ORDER', [job['id'], *evidence])
+    order = s.new('evacuation', c['id'], dict(
+        job=job['id'], leader=c['actor'], state='active', band=band['id'], weather=evidence,
+        sequence=sequence, remaining=sequence, opened_at=c['at']))
+    s.put('job', job['id'], dict(job, evacuation=c['id']))
+    return decision(evidence=[job['id'], c['id'], *evidence, *(step['edge'] for step in sequence)],
+                    object=order, sequence=sequence, remaining=sequence)
 
 
 def weather(s, c):

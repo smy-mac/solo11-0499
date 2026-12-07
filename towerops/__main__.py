@@ -11,7 +11,7 @@ from .store import connect, decision, encode, execute, initialize, Reject
 
 ACTIONS = {
     'mount': (mount, 'request reserve start receipt withdraw'),
-    'crew': (crew, 'permit enter move exit weather handoff'),
+    'crew': (crew, 'permit enter move exit weather handoff evacuation'),
     'structure': (structure, 'defect reinforce verify revoke accept restore'),
 }
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures'
