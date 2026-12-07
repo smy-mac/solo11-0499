@@ -1,4 +1,6 @@
 """Deterministic joint demonstration driven through the command dispatcher."""
+from datetime import datetime, timedelta
+
 from .store import decision
 
 
@@ -8,6 +10,11 @@ class Walk:
         self.at = '2031-02-03T23:10:00Z'
         self.until = '2031-02-04T02:00:00Z'
         self.results = []
+
+    def tick(self, minutes=1):
+        base = datetime.fromisoformat(self.at.replace('Z', '+00:00'))
+        self.at = (base + timedelta(minutes=minutes)).isoformat().replace('+00:00', 'Z')
+        return self.at
 
     def run(self, module, operation, key, actor='lead', reason='OK', **values):
         body = dict(id=key,actor=actor,at=self.at)
@@ -80,6 +87,34 @@ class Walk:
     def inspect(self,key,version='material',reason='OK'):
         return self.run('structure','verify',key,'inspector',defect='rust',component='joint',version=version,
                         material='material',evidence='torque-'+key,torque={'a':8,'b':14},reason=reason)
+
+    def tail_id(self,start,generation):
+        from .ground import tail_key
+        return tail_key(start, generation)
+
+    def open_ground_tail(self,key,generation,bracket='north',person='tech-high',plan='high-install'):
+        """Drive a real install through start, then evacuate and exit to open tail work."""
+        self.request(key,bracket)
+        self.reserve(key)
+        job = 'job-'+key
+        self.permit(job,plan,person,key)
+        self.enter('enter-'+key,job,person)
+        start = 'start-'+key
+        self.start(start,key,job,person,generation)
+        self.move('move-'+key,job,person,bracket == 'north' and 'high' or 'low','landing')
+        self.exit('exit-'+key,job,person)
+        return start, self.tail_id(start, generation)
+
+    def ground_propose(self,key,tail,rev,incoming='relief',actor='lead',reason='OK',until=None):
+        return self.run('ground','handoff',key,actor,action='propose',tail=tail,tail_revision=rev,
+                        incoming=incoming,until=until or self.until,reason=reason)
+
+    def ground_confirm(self,key,tail,tail_revision,proposal,proposal_revision,actor='relief',reason='OK'):
+        return self.run('ground','handoff',key,actor,action='confirm',tail=tail,tail_revision=tail_revision,
+                        proposal=proposal,proposal_revision=proposal_revision,reason=reason)
+
+    def ground_close(self,key,tail,rev,receipt,actor='relief',reason='OK'):
+        return self.run('ground','closeout',key,actor,tail=tail,tail_revision=rev,receipt=receipt,reason=reason)
 
 
 def encounter(w):

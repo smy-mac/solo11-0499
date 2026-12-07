@@ -136,7 +136,14 @@ def receipt(s, c):
         return decision(reason, evidence, object=obj)
     action = c['action']
     if action == 'accept':
+        from .ground import tail_for_start
+        ground_tail = tail_for_start(s, o['id'], o['generation'])
         if o['state'] == 'fixed':
+            if ground_tail is not None:
+                # Ground tail work: the acceptance fact and its real occurrence
+                # time are recorded, but the acceptance configuration can only be
+                # produced when the current holder signs it out explicitly.
+                return decision(evidence=evidence, object=rec)
             reason = apply_acceptance(s, rec, s.get('device', o['generation']))
             return decision(reason, evidence, object=s.get('receipt', rec['id']))
         return decision(evidence=evidence, object=rec)
@@ -147,9 +154,14 @@ def receipt(s, c):
                         stop_pending=(permit['state'] != 'active' or job['state'] != 'active' or
                                       not covers(permit, s.now) or not covers(job, s.now))), 'fixed', rec)
         s.put('start', o['id'], dict(o, state='fixed'))
-        for pending in sorted(s.all('receipt'), key=lambda x: (x['at'],x['revision'],x['id'])):
-            if pending['start'] == o['id'] and pending['action'] == 'accept' and pending['state'] == 'pending':
-                apply_acceptance(s, pending, s.get('device', device['id']))
+        from .ground import tail_for_start
+        ground_tail = tail_for_start(s, o['id'], o['generation'])
+        if ground_tail is None:
+            for pending in sorted(s.all('receipt'), key=lambda x: (x['at'],x['revision'],x['id'])):
+                if pending['start'] == o['id'] and pending['action'] == 'accept' and pending['state'] == 'pending':
+                    apply_acceptance(s, pending, s.get('device', device['id']))
+        # With ground tail work open, an earlier acceptance receipt stays
+        # pending as signing material: only the ground holder can close it out.
         from .structure import sync_responsibilities
         sync_responsibilities(s)
     else:
@@ -169,6 +181,11 @@ def receipt(s, c):
     permit = s.get('mount_permit', o['permit'])
     s.put('mount_permit', permit['id'], dict(permit, state='settled'))
     obj = s.put('receipt', rec['id'], dict(rec, state='applied', reason='OK'))
+    if action in ('not-installed', 'detach'):
+        # A not-installed receipt releases the reservation as before and closes
+        # the ground tail at the same time; the obligation no longer exists.
+        from .ground import settle_on_receipt
+        settle_on_receipt(s, o['id'], o['generation'], rec)
     return decision(evidence=evidence, object=obj, capacity=reconcile(s, rec['id']))
 
 

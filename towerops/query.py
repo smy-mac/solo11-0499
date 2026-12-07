@@ -6,8 +6,11 @@ from .crew import positions, retained
 from .store import Reject, decision, replay, instant
 
 KINDS = {
-    'mount': ('segment','bracket','group','request','mount_permit','start','receipt','device','config'),
-    'crew': ('plan','job','crew_permit','position','handoff','rescue','weather','qualification','node','edge','band'),
+    'mount': ('segment','bracket','group','request','mount_permit','start','receipt','device','config',
+              'ground_tail','ground_handoff'),
+    'crew': ('plan','job','crew_permit','position','handoff','rescue','weather','qualification','node','edge','band',
+             'ground_tail','ground_handoff'),
+    'ground': ('ground_tail','ground_handoff','start','receipt','device','config','request','job'),
     'structure': ('component','defect','order','batch','material','inspection','proof','delivery','responsibility','device'),
 }
 
@@ -38,10 +41,25 @@ def status(db, module, key=None, cutoff=None, sequence=None):
         refs = {key} if key else set()
         matches = []
         if key:
+            # Ground tail work is keyed by an encoded id; seed the bound start,
+            # generation and their business references directly so the graph walk
+            # stays inside this tail instead of leaking through shared groups.
+            ground_seeds = [entities.get('ground_tail', {}).get(key),
+                            entities.get('ground_handoff', {}).get(key)]
+            handoff = ground_seeds[1]
+            if handoff is not None and handoff.get('tail'):
+                ground_seeds[0] = entities.get('ground_tail', {}).get(handoff['tail'])
+            for seed in ground_seeds:
+                if seed is None:
+                    continue
+                refs.update(x for x in (seed.get('start'), seed.get('generation'),
+                                        seed.get('job'), seed.get('request'),
+                                        seed.get('bracket'), seed.get('tail')) if isinstance(x, str))
             # Follow business references, including original delivery and inspection descendants.
             fields = ('request','mount_permit','job','start','generation','bracket','segment','group','defect',
                       'order','component','proof','original','delivery','restriction_evidence','previous','invalidated_by','revoked_by',
-                      'material','batch','operator','config','inspections','evidence','proofs','superseded_by','target','person')
+                      'material','batch','operator','config','inspections','evidence','proofs','superseded_by','target','person',
+                      'tail','holder','closeout','work_order','proposal')
             while True:
                 additions = set()
                 for kind, rows in objects.items():

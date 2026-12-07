@@ -419,3 +419,265 @@ class LedgerTests(unittest.TestCase):
         w.run('structure','revoke','remove-first',inspection='i-a',revision=w.rev('inspection','i-a'),evidence='invalidate')
         self.assertEqual(self.object('proof','i-b')['state'],'invalid')
         self.assertEqual(self.group()['limit'],[4,7])
+
+
+class GroundTailTests(unittest.TestCase):
+    """Ground tail work registered when the last climber exits with unfinished installs."""
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.directory = Path(directory)
+        self.db = self.directory/'tower.sqlite'
+        self.input = self.directory/'command.json'
+        self.w = Walk(self.call, self.object)
+
+    def cli(self, *args, code=0):
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            actual = main([*args,'--db',str(self.db)])
+        result = json.loads(stream.getvalue())
+        if code is not None:
+            self.assertEqual(actual,code,result)
+        else:
+            self.assertEqual(actual,0 if result['ok'] else 3,result)
+        return result
+
+    def init(self,name='joint'):
+        self.cli('init','--fixture',str(FIXTURES/f'{name}.json'))
+
+    def call(self,module,action,body,code=None):
+        self.input.write_text(json.dumps(body))
+        return self.cli(module,action,'--input',str(self.input),code=code)
+
+    def status(self,module='ground',*args):
+        return self.cli(module,'status',*args)
+
+    def object(self,kind,key):
+        from towerops.query import KINDS
+        module = next(k for k,values in KINDS.items() if kind in values)
+        return next(obj for obj in self.status(module)['objects'][kind] if obj['id']==key)
+
+    def tails(self):
+        return self.status()['objects']['ground_tail']
+
+    def configs(self):
+        return self.status('mount')['objects']['config']
+
+    def devices(self):
+        return self.status('mount')['objects']['device']
+
+    def test_last_exit_opens_ground_tail_and_frees_rescue_slot(self):
+        self.init()
+        w = self.w
+        start, tail_id = w.open_ground_tail('mounting','late-gen')
+        tail = self.object('ground_tail', tail_id)
+        self.assertEqual(tail['state'],'open')
+        self.assertEqual(tail['holder'],'lead')
+        self.assertEqual((tail['start'],tail['generation']),(start,'late-gen'))
+        self.assertEqual(tail['work_order'],'ticket-mounting')
+        # The job is closed and no longer occupies any layer, channel or rescue slot.
+        self.assertEqual(self.object('job','job-mounting')['state'],'closed')
+        self.assertEqual(self.status('crew')['occupancy']['rescue'],[])
+        # A second ticket that meets the remaining conditions takes the freed rescue slot.
+        w.tick()
+        w.request('next','east',operator='operator-b')
+        w.reserve('next')
+        w.permit('job-next','low-install','tech-low','next')
+        rescue = self.status('crew')['occupancy']['rescue']
+        self.assertEqual([row['job'] for row in rescue],['job-next'])
+        # The ground tail grants no climbing access and cannot revive the closed job.
+        w.run('crew','enter','no-climb',actor='tech-high',job='job-mounting',
+              revision=w.rev('job','job-mounting'),person='tech-high',reason='JOB_INACTIVE')
+        w.run('crew','handoff','no-field-handoff',job='job-mounting',
+              revision=w.rev('job','job-mounting'),action='propose',incoming='relief',
+              until=w.until,reason='NO_RETAINED_JOB')
+
+    def test_late_fix_posts_actual_load_and_keeps_early_accept_pending(self):
+        self.init()
+        w = self.w
+        start, tail_id = w.open_ground_tail('mounting','late-gen')
+        self.assertEqual(self.group_reserved(),[2,6])
+        # Acceptance arrives first; it is stored as a fact with its real occurrence time.
+        w.run('mount','receipt','acc-early',actor='field',at='2031-02-03T23:22:00Z',
+              start=start,generation='late-gen',bracket='north',action='accept',evidence='acc-ev')
+        self.assertEqual(self.object('receipt','acc-early')['state'],'pending')
+        # The fixation arrives later but occurred earlier; permit is already settled.
+        w.run('mount','receipt','late-fix',actor='field',at='2031-02-03T23:21:00Z',
+              start=start,generation='late-gen',bracket='north',action='fix',evidence='fix-ev')
+        device = self.object('device','late-gen')
+        self.assertEqual(device['state'],'fixed')
+        self.assertTrue(device['stop_pending'])
+        self.assertEqual([c['id'] for c in self.configs()],['late-fix'])
+        # The reservation is converted into actual load, not counted twice.
+        self.assertEqual(self.group_reserved(),[0,0])
+        self.assertEqual(self.status('mount')['occupancy']['capacity']['main']['actual'],[2,6])
+        # The early acceptance remains pending signing material and produced no config.
+        self.assertEqual(self.object('receipt','acc-early')['state'],'pending')
+        self.assertEqual(self.object('start',start)['state'],'fixed')
+        # The tail is still the single open responsibility for this start.
+        self.assertEqual(len(self.tails()),1)
+        self.assertEqual(self.tails()[0]['id'],tail_id)
+
+    def group_reserved(self):
+        return self.status('mount')['occupancy']['capacity']['main']['reserved']
+
+    def test_only_current_holder_signs_and_closeout_is_idempotent(self):
+        self.init()
+        w = self.w
+        start, tail_id = w.open_ground_tail('mounting','late-gen')
+        w.run('mount','receipt','acc',actor='field',at='2031-02-03T23:22:00Z',
+              start=start,generation='late-gen',bracket='north',action='accept',evidence='acc-ev')
+        w.run('mount','receipt','fix',actor='field',at='2031-02-03T23:21:00Z',
+              start=start,generation='late-gen',bracket='north',action='fix',evidence='fix-ev')
+        tail = self.object('ground_tail',tail_id)
+        # A non-holder cannot propose; the outgoing holder cannot sign once replaced.
+        w.ground_propose('gh-bad',tail_id,tail['revision'],actor='intruder',reason='GROUND_HOLDER_REQUIRED')
+        proposal = w.ground_propose('gh-one',tail_id,tail['revision'])
+        w.ground_confirm('gh-two',tail_id,w.rev('ground_tail',tail_id),
+                         proposal['object']['id'],proposal['seq'])
+        self.assertEqual(self.object('ground_tail',tail_id)['holder'],'relief')
+        # The previous holder attempting close-out changes nothing.
+        w.ground_close('gc-refused',tail_id,w.rev('ground_tail',tail_id),'acc',
+                       actor='lead',reason='GROUND_HOLDER_REQUIRED')
+        self.assertEqual(self.object('device','late-gen')['state'],'fixed')
+        self.assertEqual([c['id'] for c in self.configs()],['fix'])
+        # The current holder signs against the chosen acceptance receipt.
+        signed = w.ground_close('gc-ok',tail_id,w.rev('ground_tail',tail_id),'acc',actor='relief')
+        self.assertTrue(signed['ok'])
+        self.assertEqual(self.object('device','late-gen')['state'],'accepted')
+        self.assertEqual([c['id'] for c in self.configs()],['fix','acc'])
+        self.assertEqual(self.object('ground_tail',tail_id)['state'],'closed')
+        self.assertEqual(self.object('ground_tail',tail_id)['closeout'],'acc')
+        # Actual load is still a single record, never duplicated.
+        self.assertEqual(self.status('mount')['occupancy']['capacity']['main']['actual'],[2,6])
+        # Replaying the exact successful command returns the stored result.
+        journal = self.status('ground','--id',tail_id)['decisions']
+        original = next(d['request'] for d in journal if d['route'] == 'ground closeout'
+                        and d['request']['id'] == 'gc-ok')
+        self.assertEqual(self.call('ground','closeout',dict(original)),signed)
+        # A fresh command id cannot reclaim responsibility or make a second accepted config.
+        w.ground_close('gc-again',tail_id,signed['object']['revision'],'acc',
+                       actor='relief',reason='GROUND_TAIL_CLOSED')
+        self.assertEqual([c['id'] for c in self.configs()],['fix','acc'])
+
+    def test_handoff_binds_tail_identity_across_late_field_facts(self):
+        self.init()
+        w = self.w
+        start, tail_id = w.open_ground_tail('mounting','late-gen')
+        # A proposes while the start is still open and no fixation has arrived.
+        proposal = w.ground_propose('gh-one',tail_id,w.rev('ground_tail',tail_id))
+        # An acceptance (occurring after the unseen fixation) arrives, then the fixation.
+        w.run('mount','receipt','acc',actor='field',at='2031-02-03T23:22:00Z',
+              start=start,generation='late-gen',bracket='north',action='accept',evidence='acc-ev')
+        w.run('mount','receipt','fix',actor='field',at='2031-02-03T23:21:00Z',
+              start=start,generation='late-gen',bracket='north',action='fix',evidence='fix-ev')
+        # B confirms the original proposal: the same tail work, not the stale field facts.
+        confirm_rev = w.rev('ground_tail',tail_id)
+        confirmed = w.ground_confirm('gh-two',tail_id,confirm_rev,
+                                     proposal['object']['id'],proposal['seq'])
+        self.assertTrue(confirmed['ok'])
+        self.assertEqual(self.object('ground_tail',tail_id)['holder'],'relief')
+        self.assertEqual(confirmed['object']['state'],'confirmed')
+        # A new command id cannot confirm the already-accepted proposal again:
+        # the proposal object itself has moved on, so optimistic concurrency rejects it.
+        w.ground_confirm('gh-three',tail_id,confirm_rev,
+                         proposal['object']['id'],proposal['seq'],reason='STALE_VERSION')
+        # Referencing the confirmed proposal by its current revision still reports it as closed.
+        w.ground_confirm('gh-four',tail_id,confirm_rev,
+                         proposal['object']['id'],w.rev('ground_handoff',proposal['object']['id']),
+                         reason='GROUND_HANDOFF_NOT_OPEN')
+        # The query shows who can currently sign and which work the handoff carried.
+        view = self.status('ground','--id',tail_id)
+        stored = next(h for h in view['objects']['ground_handoff'])
+        self.assertEqual(stored['facts'],{'start/identity':start,'generation/identity':'late-gen'})
+        self.assertEqual(stored['incoming'],'relief')
+        # B still must independently choose and verify the signing receipt.
+        w.ground_close('gc-ok',tail_id,w.rev('ground_tail',tail_id),'acc',actor='relief')
+        self.assertEqual(self.object('device','late-gen')['state'],'accepted')
+
+    def test_not_installed_releases_reservation_and_closes_tail(self):
+        self.init()
+        w = self.w
+        start, tail_id = w.open_ground_tail('mounting','late-gen')
+        proposal = w.ground_propose('gh-one',tail_id,w.rev('ground_tail',tail_id))
+        w.run('mount','receipt','unused',actor='field',at='2031-02-03T23:30:00Z',
+              start=start,generation='late-gen',bracket='north',
+              action='not-installed',evidence='unused-ev')
+        # Original reservation write-off behavior, and the ground duty ends together.
+        self.assertEqual(self.group_reserved(),[0,0])
+        self.assertEqual(self.devices(),[])
+        self.assertEqual(self.object('ground_tail',tail_id)['state'],'closed')
+        self.assertEqual(self.object('ground_tail',tail_id)['closeout'],'unused')
+        self.assertEqual(self.object('ground_handoff',proposal['object']['id'])['state'],'superseded')
+        # The old proposal cannot re-hang work that has already been settled.
+        w.ground_confirm('gh-two',tail_id,w.rev('ground_tail',tail_id),
+                         proposal['object']['id'],proposal['seq'],reason='STALE_VERSION')
+
+    def test_closeout_rejects_wrong_generation_and_early_acceptance(self):
+        self.init()
+        w = self.w
+        start, tail_id = w.open_ground_tail('mounting','late-gen')
+        w.run('mount','receipt','fix',actor='field',at='2031-02-03T23:21:00Z',
+              start=start,generation='late-gen',bracket='north',action='fix',evidence='fix-ev')
+        # A foreign generation is isolated at intake and cannot be signing material.
+        w.run('mount','receipt','wrong-gen',actor='field',at='2031-02-03T23:23:00Z',
+              start=start,generation='other-gen',bracket='north',
+              action='accept',evidence='wrong-ev',reason='RECEIPT_TARGET_MISMATCH')
+        self.assertEqual(self.object('receipt','wrong-gen')['reason'],'RECEIPT_TARGET_MISMATCH')
+        w.ground_close('gc-wrong',tail_id,w.rev('ground_tail',tail_id),'wrong-gen',
+                       actor='lead',reason='GROUND_RECEIPT_SCOPE')
+        # An acceptance that occurred before the fixation is isolated by occurrence order.
+        w.run('mount','receipt','early',actor='field',at='2031-02-03T23:05:00Z',
+              start=start,generation='late-gen',bracket='north',action='accept',
+              evidence='early-ev',reason='OCCURRENCE_ORDER')
+        self.assertEqual(self.object('receipt','early')['state'],'isolated')
+        w.ground_close('gc-early',tail_id,w.rev('ground_tail',tail_id),'early',
+                       actor='lead',reason='GROUND_RECEIPT_NOT_AVAILABLE')
+        # Nothing advanced: the device stays fixed and no acceptance config exists.
+        self.assertEqual(self.object('device','late-gen')['state'],'fixed')
+        self.assertEqual([c['id'] for c in self.configs()],['fix'])
+        self.assertEqual(self.object('ground_tail',tail_id)['state'],'open')
+
+    def test_survey_and_fully_accepted_install_open_no_tail(self):
+        self.init()
+        w = self.w
+        # A survey job has no installation start, so exiting opens no ground tail.
+        w.permit('survey','low-survey','scout')
+        w.enter('survey-entry','survey','scout')
+        w.move('survey-down','survey','scout','low','landing')
+        w.exit('survey-exit','survey','scout')
+        self.assertEqual(self.tails(),[])
+        # An installation accepted before the last exit has no pending tail work.
+        w.install('done','gen-done','north','tech-high','operator-a')
+        self.assertEqual(self.tails(),[])
+        self.assertEqual(self.object('device','gen-done')['state'],'accepted')
+
+    def test_receipts_without_ground_tail_keep_original_behavior(self):
+        self.init()
+        w = self.w
+        # Fix then accept while the crew is still on the tower: no tail, auto acceptance.
+        w.request('quick')
+        w.reserve('quick')
+        w.permit('job-quick','high-install','tech-high','quick')
+        w.enter('quick-enter','job-quick','tech-high')
+        w.start('quick-start','quick','job-quick','tech-high','gen-quick')
+        w.receipt('quick-fix','quick-start','gen-quick','north','fix')
+        w.receipt('quick-acc','quick-start','gen-quick','north','accept')
+        self.assertEqual(self.tails(),[])
+        self.assertEqual(self.object('device','gen-quick')['state'],'accepted')
+        self.assertEqual(self.object('receipt','quick-acc')['state'],'applied')
+        self.assertEqual([c['id'] for c in self.configs()],['quick-fix','quick-acc'])
+        # An open start closed by not-installed keeps the original reservation write-off.
+        w.tick()
+        w.request('unused','east')
+        w.reserve('unused')
+        w.permit('job-unused','low-install','tech-low','unused')
+        w.enter('unused-enter','job-unused','tech-low')
+        w.start('unused-start','unused','job-unused','tech-low','gen-unused')
+        w.move('unused-move','job-unused','tech-low','low','landing')
+        reserved = self.status('mount')['occupancy']['capacity']['main']['reserved']
+        self.assertEqual(reserved[0],2)
+        self.assertGreater(reserved[1],0)
+        w.receipt('unused-ni','unused-start','gen-unused','east','not-installed')
+        self.assertEqual(self.tails(),[])
+        self.assertEqual(self.status('mount')['occupancy']['capacity']['main']['reserved'],[0,0])

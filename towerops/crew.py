@@ -202,9 +202,15 @@ def exit(s, c):
     if channel and sum(p['id'] != pos['id'] and p['channel'] == channel for p in s.all('position')) >= e['capacity']:
         raise Reject('EVACUATION_CHANNEL_FULL', [e['id']], object=pos)
     obj = s.put('position',pos['id'],dict(pos,node='ground',channel=None,at=c['at'],evidence=c['evidence']))
+    tail_evidence = []
     if not positions(s,job):
-        s.put('job',job['id'],dict(job,state='closed'))
-    return decision(evidence=[e['id'], c['evidence'], *evidence], object=obj)
+        job = s.put('job',job['id'],dict(job,state='closed'))
+        # The last climber is on the ground: unsettled installations become
+        # ground tail work owned by the job's current leader.  This keeps the
+        # job closed, so layers, channels and rescue slots stay released.
+        from .ground import register_on_exit
+        tail_evidence = [tail['id'] for tail in register_on_exit(s, job, c['id'])]
+    return decision(evidence=[e['id'], c['evidence'], *tail_evidence, *evidence], object=obj)
 
 
 def weather(s, c):

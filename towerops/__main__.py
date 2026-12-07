@@ -5,13 +5,14 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from . import crew, mount, structure
+from . import crew, ground, mount, structure
 from .query import status
 from .store import connect, decision, encode, execute, initialize, Reject
 
 ACTIONS = {
     'mount': (mount, 'request reserve start receipt withdraw'),
     'crew': (crew, 'permit enter move exit weather handoff'),
+    'ground': (ground, 'handoff closeout'),
     'structure': (structure, 'defect reinforce verify revoke accept restore'),
 }
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures'
@@ -31,7 +32,8 @@ def parser():
         if name == 'init':
             p.add_argument('--fixture',type=Path,default=FIXTURES/'joint.json')
     for name,(_, actions) in ACTIONS.items():
-        p = top.add_parser(name, help={'mount':'实装与附挂','crew':'登塔与交班','structure':'结构责任'}[name])
+        p = top.add_parser(name, help={'mount':'实装与附挂','crew':'登塔与交班',
+                                       'ground':'地面尾工与交接','structure':'结构责任'}[name])
         sub = p.add_subparsers(dest='action',required=True)
         for action in (*actions.split(),'status'):
             call = sub.add_parser(action,help=action)
