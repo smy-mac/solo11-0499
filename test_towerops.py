@@ -53,6 +53,67 @@ class LedgerTests(unittest.TestCase):
     def group(self,group='main'):
         return self.status()['occupancy']['capacity'][group]
 
+    def install_device(self, key, generation, bracket, person, operator, area, weight):
+        w = self.w
+        w.request(key, bracket, operator, area=area, weight=weight)
+        w.reserve(key)
+        job = 'job-' + key
+        w.permit(job, ('high' if bracket == 'north' else 'low') + '-install', person, key)
+        w.enter('enter-' + key, job, person)
+        w.start('start-' + key, key, job, person, generation)
+        w.receipt('fix-' + key, 'start-' + key, generation, bracket, 'fix')
+        w.receipt('accepted-' + key, 'start-' + key, generation, bracket, 'accept')
+        w.exit('exit-' + key, job, person)
+
+    def replacement_ledger(self):
+        self.init('batch')
+        self.install_device('old-a', 'gen-old-a', 'north', 'tech-high', 'operator-a', 4, 4)
+        self.install_device('old-b', 'gen-old-b', 'east', 'tech-low', 'operator-b', 4, 4)
+        w = self.w
+        w.request('req-a', 'north', 'operator-a', area=6, weight=6, action='replace',
+                  target='gen-old-a', target_revision=w.rev('device', 'gen-old-a'))
+        w.request('req-b', 'east', 'operator-b', area=2, weight=2, action='replace',
+                  target='gen-old-b', target_revision=w.rev('device', 'gen-old-b'))
+        return w
+
+    def batch(self, key, pairs, reason='OK'):
+        return self.w.run('mount', 'batch', key, pairs=[
+            {'target': target, 'target_revision': self.w.rev('device', target),
+             'request': request, 'revision': self.w.rev('request', request)}
+            for target, request in pairs], reason=reason)
+
+    def construct(self, request, generation, bracket, person, plan):
+        w = self.w
+        job = 'job-' + request
+        w.permit(job, plan, person, request)
+        w.enter('enter-' + request, job, person)
+        w.start('start-' + request, request, job, person, generation)
+        w.receipt('fix-' + request, 'start-' + request, generation, bracket, 'fix')
+        return job
+
+    def remove(self, key, target, bracket, operator):
+        w = self.w
+        w.request(key, bracket, operator, area=0, weight=0, action='remove',
+                  target=target, target_revision=w.rev('device', target))
+
+    def blocked_reserve(self, key, request, reason):
+        # A rejected reserve is still a recorded command: a later genuine retry
+        # of the same request must use a fresh command id, so refusals get their own.
+        result = self.call('mount', 'reserve', {'id': key, 'actor': 'lead', 'at': self.w.at,
+                                                'request': request,
+                                                'revision': self.w.rev('request', request),
+                                                'until': self.w.until})
+        self.assertEqual(result['reason'], reason, result)
+        return result
+
+    def detach(self, key, target, bracket, person, plan):
+        w = self.w
+        job = 'job-' + key
+        w.permit(job, plan, person, key)
+        w.enter('enter-' + key, job, person)
+        w.start('start-' + key, key, job, person, target)
+        return job, w.receipt('receipt-' + key, 'start-' + key, target, bracket, 'detach')
+
     def test_attachment_defect_encounter_and_reopen(self):
         self.init()
         encounter(self.w)
@@ -107,6 +168,146 @@ class LedgerTests(unittest.TestCase):
         w.receipt('actual-detach','detach-start','gen-old','north','detach')
         self.assertEqual(self.group()['actual'],[2,6])
         self.assertEqual(self.object('config','actual-detach')['mounted'],{'gen-new':'accepted'})
+
+    def test_batch_dispatch_principle_and_pair_guards(self):
+        w = self.replacement_ledger()
+        self.assertEqual(self.group()['actual'], [4, 8])
+        # Pair eligibility: ownership, not started, whole-sequence feasibility, exclusivity.
+        self.batch('bad-mismatch', [('gen-old-a', 'req-b')], 'BATCH_PAIR_MISMATCH')
+        w.request('req-x', 'north', 'operator-a', area=2, weight=2, action='replace',
+                  target='gen-old-a', target_revision=w.rev('device', 'gen-old-a'))
+        w.reserve('req-x')
+        self.batch('bad-started', [('gen-old-a', 'req-x')], 'BATCH_PAIR_STARTED')
+        w.run('mount', 'withdraw', 'drop-x', 'operator-a', request='req-x', revision=w.rev('request', 'req-x'))
+        w.request('req-huge', 'north', 'operator-a', area=20, weight=20, action='replace',
+                  target='gen-old-a', target_revision=w.rev('device', 'gen-old-a'))
+        self.batch('bad-sequence', [('gen-old-a', 'req-huge'), ('gen-old-b', 'req-b')], 'BATCH_SEQUENCE_INFEASIBLE')
+        w.run('mount', 'withdraw', 'drop-huge', 'operator-a', request='req-huge', revision=w.rev('request', 'req-huge'))
+        approved = self.batch('swap', [('gen-old-a', 'req-a'), ('gen-old-b', 'req-b')])
+        self.assertEqual(approved['sequence'], ['req-a', 'req-b'])
+        w.request('req-a2', 'north', 'operator-a', area=2, weight=2, action='replace',
+                  target='gen-old-a', target_revision=w.rev('device', 'gen-old-a'))
+        self.batch('bad-twin', [('gen-old-a', 'req-a2')], 'BATCH_MEMBER_COMMITTED')
+        w.run('mount', 'withdraw', 'steal-a', 'operator-a', request='req-a',
+              revision=w.rev('request', 'req-a'), reason='BATCH_MEMBER_ACTIVE')
+        # The dispatch principle delivers the heaviest replacement first.
+        self.blocked_reserve('turn-req-b', 'req-b', 'BATCH_OUT_OF_TURN')
+        w.reserve('req-a')
+        job = self.construct('req-a', 'gen-new-a', 'north', 'tech-high', 'high-install')
+        self.assertEqual(self.group()['actual'], [7, 14])
+        # At the mid-construction peak an ordinary application no longer fits.
+        w.request('ord', 'north', 'operator-c', area=2, weight=2)
+        self.blocked_reserve('peak-ord', 'ord', 'CAPACITY_EXCEEDED')
+        w.receipt('accept-req-a', 'start-req-a', 'gen-new-a', 'north', 'accept')
+        w.exit('exit-req-a', job, 'tech-high')
+        self.remove('rm-a', 'gen-old-a', 'north', 'operator-a')
+        w.reserve('rm-a')
+        job_rm, _ = self.detach('rm-a', 'gen-old-a', 'north', 'tech-high', 'high-install')
+        self.assertEqual(self.group()['actual'], [5, 10])
+        w.exit('exit-rm-a', job_rm, 'tech-high')
+        # Once A's old generation is off the books the ordinary application fits again.
+        w.reserve('ord')
+        self.assertEqual(self.group()['reserved'], [1, 2])
+        w.reserve('req-b')
+        job_b = self.construct('req-b', 'gen-new-b', 'east', 'tech-low', 'low-install')
+        self.assertEqual(self.group()['actual'], [6, 12])
+        w.receipt('accept-req-b', 'start-req-b', 'gen-new-b', 'east', 'accept')
+        w.exit('exit-req-b', job_b, 'tech-low')
+        self.remove('rm-b', 'gen-old-b', 'east', 'operator-b')
+        w.reserve('rm-b')
+        job_rb, _ = self.detach('rm-b', 'gen-old-b', 'east', 'tech-low', 'low-install')
+        w.exit('exit-rm-b', job_rb, 'tech-low')
+        batch = self.object('replacement', 'swap')
+        self.assertEqual(batch['state'], 'completed')
+        self.assertEqual([(p['target'], p['generation'], p['stage']) for p in batch['progress']],
+                         [('gen-old-a', 'gen-new-a', 'done'), ('gen-old-b', 'gen-new-b', 'done')])
+
+    def test_batch_replans_around_ordinary_reservation(self):
+        for area, weight, reason in [(2, 2, 'OK'), (3, 4, 'BATCH_SEQUENCE_BLOCKED')]:
+            with self.subTest(area=area):
+                self.db = self.directory / f'replan-{area}.sqlite'
+                self.w = Walk(self.call, self.object)
+                w = self.replacement_ledger()
+                approved = self.batch('swap', [('gen-old-a', 'req-a'), ('gen-old-b', 'req-b')])
+                self.assertEqual(approved['sequence'], ['req-a', 'req-b'])
+                w.request('ord', 'north', 'operator-c', area=area, weight=weight)
+                w.reserve('ord', reason)
+                if reason == 'OK':
+                    # Nothing has started, so the plan may switch: the next permit falls to B.
+                    self.assertEqual(self.object('replacement', 'swap')['sequence'], ['req-b', 'req-a'])
+                    w.reserve('req-a', 'CAPACITY_EXCEEDED')
+                    w.reserve('req-b')
+                else:
+                    # It would crowd out every completion sequence; the batch itself still works.
+                    self.assertEqual(self.group()['reserved'], [0, 0])
+                    w.reserve('req-a')
+
+    def test_batch_completion_under_tightened_limit(self):
+        w = self.replacement_ledger()
+        self.batch('swap', [('gen-old-a', 'req-a'), ('gen-old-b', 'req-b')])
+        # An ordinary application before any batch permit replans the batch to B first.
+        w.request('ord', 'north', 'operator-c', area=2, weight=2)
+        w.reserve('ord')
+        self.assertEqual(self.object('replacement', 'swap')['sequence'], ['req-b', 'req-a'])
+        self.blocked_reserve('turn-req-a', 'req-a', 'CAPACITY_EXCEEDED')
+        w.reserve('req-b')
+        job = self.construct('req-b', 'gen-new-b', 'east', 'tech-low', 'low-install')
+        self.assertEqual(self.group()['actual'], [5, 10])
+        # The old generation keeps counting until the replacement is accepted.
+        self.remove('rm-b', 'gen-old-b', 'east', 'operator-b')
+        self.blocked_reserve('guard-rm-b', 'rm-b', 'REPLACEMENT_NOT_ACCEPTED')
+        self.assertEqual(self.group()['actual'], [5, 10])
+        w.receipt('accept-req-b', 'start-req-b', 'gen-new-b', 'east', 'accept')
+        w.exit('exit-req-b', job, 'tech-low')
+        w.reserve('rm-b')
+        job_rb, detach_b = self.detach('rm-b', 'gen-old-b', 'east', 'tech-low', 'low-install')
+        self.assertEqual(self.group()['actual'], [3, 6])
+        w.exit('exit-rm-b', job_rb, 'tech-low')
+        # Tighten the main wind limit to 12; the ordinary reservation is retained.
+        w.run('structure', 'defect', 'strain', type='corrosion', components={'joint': 'joint-v0'},
+              evidence='strain-gauge', limits={'main': [40, 12]})
+        self.assertEqual(self.group()['limit'], [40, 12])
+        self.assertEqual(self.group()['reserved'], [1, 2])
+        ordinary = self.object('request', 'ord')
+        self.assertEqual((ordinary['state'], ordinary['reserved']), ('held', True))
+        self.blocked_reserve('limited-req-a', 'req-a', 'DEFECT_LIMIT')
+        # The ledger still shows B replaced, A's old device in service, the ordinary 2 held.
+        batch = self.object('replacement', 'swap')
+        self.assertEqual([(p['target'], p['generation'], p['stage']) for p in batch['progress']],
+                         [('gen-old-a', None, 'requested'), ('gen-old-b', 'gen-new-b', 'done')])
+        self.assertEqual(self.object('device', 'gen-old-a')['state'], 'accepted')
+        focused = self.status('mount', '--id', 'swap')
+        self.assertEqual([(p['target'], p['generation'], p['stage'])
+                          for p in focused['objects']['replacement'][0]['progress']],
+                         [('gen-old-a', None, 'requested'), ('gen-old-b', 'gen-new-b', 'done')])
+        self.assertEqual([b['id'] for b in self.status('mount', '--id', 'gen-old-a')['objects']['replacement']],
+                         ['swap'])
+        # The ordinary applicant withdraws; A continues under the tightened limit.
+        w.run('mount', 'withdraw', 'drop-ord', 'operator-c', request='ord', revision=w.rev('request', 'ord'))
+        self.assertEqual(self.group()['reserved'], [0, 0])
+        w.reserve('req-a')
+        job_a = self.construct('req-a', 'gen-new-a', 'north', 'tech-high', 'high-install')
+        self.assertEqual(self.group()['actual'], [6, 12])
+        w.receipt('accept-req-a', 'start-req-a', 'gen-new-a', 'north', 'accept')
+        w.move('evac-req-a', job_a, 'tech-high', 'high', 'landing')
+        w.exit('exit-req-a', job_a, 'tech-high')
+        self.remove('rm-a', 'gen-old-a', 'north', 'operator-a')
+        w.reserve('rm-a')
+        job_ra, _ = self.detach('rm-a', 'gen-old-a', 'north', 'tech-high', 'high-install')
+        self.assertEqual(self.group()['actual'], [4, 8])
+        w.move('evac-rm-a', job_ra, 'tech-high', 'high', 'landing')
+        w.exit('exit-rm-a', job_ra, 'tech-high')
+        batch = self.object('replacement', 'swap')
+        self.assertEqual(batch['state'], 'completed')
+        self.assertEqual([p['stage'] for p in batch['progress']], ['done', 'done'])
+        # Replaying B's detach receipt returns the original ruling and rewrites nothing.
+        before = self.status()
+        replay = self.call('mount', 'receipt', {'id': 'receipt-rm-b', 'actor': 'field', 'at': w.at,
+                                                'start': 'start-rm-b', 'generation': 'gen-old-b',
+                                                'bracket': 'east', 'action': 'detach',
+                                                'evidence': 'field-receipt-rm-b'})
+        self.assertEqual(replay, detach_b)
+        self.assertEqual(self.status(), before)
 
     def test_late_fix_evacuation_and_midnight_handoff(self):
         self.init()

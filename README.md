@@ -14,7 +14,7 @@ python3 -B -m towerops init --db "$work/tower.sqlite" --fixture fixtures/joint.j
 python3 -B -m towerops mount status --db "$work/tower.sqlite"
 ```
 
-`fixtures/mount.json` 可从申请走到换件及拆离。`fixtures/crew.json` 可独立办理勘察、冲突拒绝、停工和撤离。`fixtures/structure.json` 提供两代已验装的训练设备，可直接跑缺陷、复验、签收和撤证。`fixtures/joint.json` 从空实装、空人员账开始，所有上游业务状态由命令生成。`demo` 接收一个新库路径，输出 `steps`，其中包括预期失败。重复演示请用另一个新库路径。
+`fixtures/mount.json` 可从申请走到换件及拆离。`fixtures/batch.json` 提供两路在役设备和 14 的 main 风荷载上限，可演练换件批次核准、发工顺序与普通新装挤占。`fixtures/crew.json` 可独立办理勘察、冲突拒绝、停工和撤离。`fixtures/structure.json` 提供两代已验装的训练设备，可直接跑缺陷、复验、签收和撤证。`fixtures/joint.json` 从空实装、空人员账开始，所有上游业务状态由命令生成。`demo` 接收一个新库路径，输出 `steps`，其中包括预期失败。重复演示请用另一个新库路径。
 
 ## 写入与查询约定
 
@@ -54,8 +54,11 @@ python3 -B -m towerops structure status --db "$work/demo.sqlite" --as-known-seq 
 | `mount receipt` 未安装 | `{"action":"not-installed","start":"s1","generation":"gen-a","bracket":"north","evidence":"field-unused"}` |
 | `mount receipt` 拆离 | `{"action":"detach","start":"removal-start","generation":"gen-a","bracket":"north","evidence":"field-detach"}` |
 | `mount withdraw` | `{"request":"r1","revision":3}` |
+| `mount batch` 换件批次 | `{"pairs":[{"target":"gen-a","target_revision":9,"request":"r2","revision":3},{"target":"gen-b","target_revision":8,"request":"r3","revision":4}]}` |
 
 申请 → 已预留 → 临固开工 → 转实物并结清预留。风险生效时已预留 → 保留，余额继续占用。撤回 → 释放未使用预留，未结开工例外，等待未安装或实际临固证据。实装代次 → 临固 → 验装 → 拆离，每步形成带 `previous` 的支架配置版本。撤件开工使用请求中的目标代次。验装先报 → 待关联 → 前置回执到达后生效或隔离。相同支架可以并存新旧代次。
+
+`mount batch` 把同塔多路换件登记为一份计划：每路提交在役代次及版本、对应换件申请及版本。批次只接受归属一致（申请为指向该代次的换件申请，运营方与支架一致）、尚未开工的配对，同一在役代次或换件申请不能同时属于两批（`BATCH_PAIR_MISMATCH`、`BATCH_PAIR_STARTED`、`BATCH_MEMBER_COMMITTED`）。核准按实际风况、各组限额和线缆分摊逐步核算每一路的预留、临固、验装、拆离：实装与已生效预留始终计入，假想的拆离只给排在其后的步骤腾位置，只看最终净增量或只证明第一步能办都不能核准（`BATCH_SEQUENCE_INFEASIBLE`）。核准返回一条可办完的顺序并登记计划，不预先生成开工、验装或拆离回执。日常发工原则为优先交付新增荷载最大的一路；每次预留都按台账现状重算可行顺序，尚未开工的步骤不被锁死。批次成员只有在当前顺序中排首路时才能预留（`BATCH_OUT_OF_TURN`）。批次外新装走原入口，只有当它会挤掉同组已核准批次的全部完工顺序时才追加拒绝（`BATCH_SEQUENCE_BLOCKED`），批次本身仍可办。旧代次在其接替新代次验装前不能申领拆离许可（`REPLACEMENT_NOT_ACCEPTED`），批次成员申请不能撤回（`BATCH_MEMBER_ACTIVE`）。`mount status` 的批次 `progress` 列出各配对的接替代次与阶段（`requested`、`reserved`、`fixed`、`accepted`、`done`），`sequence` 为按现状重算的可行顺序，全部拆离后批次转为 `completed`。
 
 以下示例可在上面初始化的空库直接运行。随后用表中 `crew permit`、`crew enter`、`mount start`、`mount receipt` 依次接续，每次先查询引用版本。
 

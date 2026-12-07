@@ -6,7 +6,7 @@ from .crew import positions, retained
 from .store import Reject, decision, replay, instant
 
 KINDS = {
-    'mount': ('segment','bracket','group','request','mount_permit','start','receipt','device','config'),
+    'mount': ('segment','bracket','group','request','mount_permit','start','receipt','device','config','replacement'),
     'crew': ('plan','job','crew_permit','position','handoff','rescue','weather','qualification','node','edge','band'),
     'structure': ('component','defect','order','batch','material','inspection','proof','delivery','responsibility','device'),
 }
@@ -41,7 +41,8 @@ def status(db, module, key=None, cutoff=None, sequence=None):
             # Follow business references, including original delivery and inspection descendants.
             fields = ('request','mount_permit','job','start','generation','bracket','segment','group','defect',
                       'order','component','proof','original','delivery','restriction_evidence','previous','invalidated_by','revoked_by',
-                      'material','batch','operator','config','inspections','evidence','proofs','superseded_by','target','person')
+                      'material','batch','operator','config','inspections','evidence','proofs','superseded_by','target','person',
+                      'targets','requests')
             while True:
                 additions = set()
                 for kind, rows in objects.items():

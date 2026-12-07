@@ -23,6 +23,16 @@ def groups(item):
     return set(item['shares']) | {item['group']}
 
 
+def contribution(item, band, evidence):
+    """One ledger item's per-group [weight, wind] load, the same accounting load() totals."""
+    share = {group: [item['shares'].get(group, 0), 0] for group in groups(item)}
+    try:
+        share[item['group']][1] = item['area'] * band['coefficients'][item['aspect']]
+    except KeyError:
+        raise Reject('WIND_COEFFICIENT_MISSING', evidence, aspect=item['aspect']) from None
+    return share
+
+
 def load(store, at, extra=None, *, unknown_wind=False):
     band, evidence = (None, []) if unknown_wind else weather(store, at)
     initial_wind = None if unknown_wind else 0
@@ -46,15 +56,13 @@ def load(store, at, extra=None, *, unknown_wind=False):
     reserved = [r for r in store.all('request') if r['reserved'] and (extra is None or r['id'] != extra['id'])]
     for kind, items in [('actual', actual), ('reserved', reserved + ([extra] if extra else []))]:
         for item in items:
-            for group in groups(item):
-                limits[group][kind][0] += item['shares'].get(group, 0)
             if unknown_wind:
+                for group in groups(item):
+                    limits[group][kind][0] += item['shares'].get(group, 0)
                 continue
-            try:
-                wind = item['area'] * band['coefficients'][item['aspect']]
-            except KeyError:
-                raise Reject('WIND_COEFFICIENT_MISSING', evidence, aspect=item['aspect']) from None
-            limits[item['group']][kind][1] += wind
+            for group, (weight, wind) in contribution(item, band, evidence).items():
+                limits[group][kind][0] += weight
+                limits[group][kind][1] += wind
     return limits, evidence
 
 
@@ -86,6 +94,8 @@ def reconcile(store, cause, changed_groups=(), weather_changed=False):
                 store.put('mount_permit', permit['id'], dict(permit, state='paused', evidence=evidence))
     from .crew import reconsider
     reconsider(store, evidence, affected, weather_changed)
+    from .mount import sync_batches
+    sync_batches(store)
     return {key: dict(row, unload_required=exceed(row, False),
                       operators=sorted({d['operator'] for d in store.all('device')
                                         if d['state'] != 'removed' and key in groups(d)}))

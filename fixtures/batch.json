@@ -1,0 +1,420 @@
+{
+  "clock": "2031-02-03T23:00:00Z",
+  "objects": {
+    "band": {
+      "calm": {
+        "coefficients": {
+          "N": 1,
+          "E": 1
+        }
+      },
+      "gust": {
+        "coefficients": {
+          "N": 2,
+          "E": 2
+        }
+      }
+    },
+    "weather": {
+      "W0": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "band": "calm"
+      }
+    },
+    "group": {
+      "main": {
+        "limit": [
+          40,
+          14
+        ]
+      },
+      "cable": {
+        "limit": [
+          40,
+          40
+        ]
+      },
+      "remote": {
+        "limit": [
+          40,
+          40
+        ]
+      }
+    },
+    "segment": {
+      "A": {
+        "group": "main"
+      },
+      "B": {
+        "group": "main"
+      },
+      "C": {
+        "group": "remote"
+      }
+    },
+    "bracket": {
+      "north": {
+        "segment": "A",
+        "aspect": "N",
+        "layer": "high",
+        "cable_percent": {
+          "main": 50,
+          "cable": 50
+        }
+      },
+      "east": {
+        "segment": "B",
+        "aspect": "E",
+        "layer": "low",
+        "cable_percent": {
+          "main": 50,
+          "cable": 50
+        }
+      }
+    },
+    "component": {
+      "joint": {
+        "version": "joint-v0",
+        "profile": "P",
+        "conservative": {
+          "main": [
+            40,
+            12
+          ],
+          "cable": [
+            40,
+            40
+          ]
+        }
+      }
+    },
+    "profile": {
+      "P": {
+        "points": {
+          "a": [
+            8,
+            12
+          ],
+          "b": [
+            10,
+            14
+          ]
+        }
+      }
+    },
+    "proof": {
+      "baseline": {
+        "state": "valid",
+        "components": {
+          "joint": "joint-v0"
+        },
+        "groups": [
+          "main",
+          "cable"
+        ]
+      }
+    },
+    "rescue": {
+      "shared": {
+        "capacity": 2
+      },
+      "other": {
+        "capacity": 1
+      }
+    },
+    "plan": {
+      "high-install": {
+        "layer": "high",
+        "process": "install",
+        "role": "installer",
+        "rescue": "shared",
+        "segments": [
+          "A"
+        ],
+        "bands": [
+          "calm"
+        ],
+        "route": [
+          "ground",
+          "high"
+        ],
+        "impact": []
+      },
+      "low-install": {
+        "layer": "low",
+        "process": "install",
+        "role": "installer",
+        "rescue": "shared",
+        "segments": [
+          "B"
+        ],
+        "bands": [
+          "calm"
+        ],
+        "route": [
+          "ground",
+          "low"
+        ],
+        "impact": []
+      },
+      "low-survey": {
+        "layer": "low",
+        "process": "survey",
+        "role": "surveyor",
+        "rescue": "shared",
+        "segments": [
+          "B"
+        ],
+        "bands": [
+          "calm"
+        ],
+        "route": [
+          "ground",
+          "low"
+        ],
+        "impact": []
+      },
+      "side-survey": {
+        "layer": "side",
+        "process": "survey",
+        "role": "surveyor",
+        "rescue": "other",
+        "segments": [
+          "C"
+        ],
+        "bands": [
+          "calm"
+        ],
+        "route": [
+          "ground",
+          "side"
+        ],
+        "impact": []
+      },
+      "drop-survey": {
+        "layer": "high",
+        "process": "survey",
+        "role": "surveyor",
+        "rescue": "shared",
+        "segments": [
+          "A"
+        ],
+        "bands": [
+          "calm"
+        ],
+        "route": [
+          "ground",
+          "high"
+        ],
+        "impact": [
+          "low"
+        ]
+      }
+    },
+    "node": {
+      "ground": {},
+      "low": {},
+      "high": {},
+      "side": {},
+      "landing": {}
+    },
+    "edge": {
+      "ground-low": {
+        "source": "ground",
+        "target": "low",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "low-ground": {
+        "source": "low",
+        "target": "ground",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "ground-high": {
+        "source": "ground",
+        "target": "high",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "high-ground": {
+        "source": "high",
+        "target": "ground",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "ground-side": {
+        "source": "ground",
+        "target": "side",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "side-ground": {
+        "source": "side",
+        "target": "ground",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm"
+        ]
+      },
+      "evac-low-landing": {
+        "source": "low",
+        "target": "landing",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": []
+      },
+      "evac-high-landing": {
+        "source": "high",
+        "target": "landing",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": [
+          "low",
+          "landing"
+        ]
+      },
+      "evac-side-landing": {
+        "source": "side",
+        "target": "landing",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": []
+      },
+      "evac-landing-ground": {
+        "source": "landing",
+        "target": "ground",
+        "roles": [
+          "installer",
+          "surveyor"
+        ],
+        "bands": [
+          "calm",
+          "gust"
+        ],
+        "evacuation": true,
+        "channel": "descent",
+        "capacity": 1,
+        "clear": []
+      }
+    },
+    "qualification": {
+      "Q-tech-high-installer": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "tech-high",
+        "role": "installer",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-tech-low-installer": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "tech-low",
+        "role": "installer",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-scout-surveyor": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "scout",
+        "role": "surveyor",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-scout-2-surveyor": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "scout-2",
+        "role": "surveyor",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-lead-leader": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "lead",
+        "role": "leader",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      },
+      "Q-relief-leader": {
+        "from": "2031-02-03T23:00:00Z",
+        "until": "2031-02-05T00:00:00Z",
+        "person": "relief",
+        "role": "leader",
+        "bands": [
+          "calm",
+          "gust"
+        ]
+      }
+    }
+  }
+}
